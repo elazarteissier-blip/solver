@@ -113,12 +113,27 @@
               <input
                 type="password"
                 id="input-api-key"
-                placeholder="Вставьте ключ (AQ... или AIza...)"
+                placeholder="Основной ключ (AQ... или AIza...)"
                 autocomplete="off"
                 autocapitalize="off"
                 spellcheck="false"
               >
               <button type="button" id="btn-toggle-key" class="pill-btn" aria-label="Показать ключ">👁</button>
+            </div>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Запасной API Key (необязательно)</span>
+            <div class="input-row">
+              <input
+                type="password"
+                id="input-backup-api-key"
+                placeholder="Резервный ключ с другого аккаунта"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+              >
+              <button type="button" id="btn-toggle-backup-key" class="pill-btn" aria-label="Показать запасной ключ">👁</button>
             </div>
           </label>
 

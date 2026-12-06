@@ -24,6 +24,7 @@
 
   const DEFAULT_SETTINGS = {
     apiKey: '',
+    backupApiKey: '',
     model: 'gemini-3.8-flash',
     captureMode: 'single', // 'single' | 'batch'
     answerMode: 'short',   // 'short' | 'detailed'
@@ -96,6 +97,8 @@
     btnCloseSettings: document.getElementById('btn-close-settings'),
     inputApiKey: document.getElementById('input-api-key'),
     btnToggleKey: document.getElementById('btn-toggle-key'),
+    inputBackupApiKey: document.getElementById('input-backup-api-key'),
+    btnToggleBackupKey: document.getElementById('btn-toggle-backup-key'),
     selectModel: document.getElementById('select-model'),
     customModelField: document.getElementById('custom-model-field'),
     inputCustomModel: document.getElementById('input-custom-model'),
@@ -125,6 +128,7 @@
 
       return {
         apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : DEFAULT_SETTINGS.apiKey,
+        backupApiKey: typeof parsed.backupApiKey === 'string' ? parsed.backupApiKey : DEFAULT_SETTINGS.backupApiKey,
         model: migratedModel,
         captureMode: parsed.captureMode === 'batch' ? 'batch' : 'single',
         answerMode: parsed.answerMode === 'detailed' ? 'detailed' : 'short',
@@ -166,7 +170,7 @@
     el.btnAnswerMode.textContent = settings.answerMode === 'detailed' ? 'С решением' : 'Только ответ';
     el.btnAnswerMode.classList.toggle('active', settings.answerMode === 'detailed');
 
-    el.apiKeyBanner.classList.toggle('hidden', Boolean(settings.apiKey.trim()));
+    el.apiKeyBanner.classList.toggle('hidden', Boolean(settings.apiKey.trim() || settings.backupApiKey.trim()));
     renderBatchBar();
   }
 
@@ -501,28 +505,64 @@
     }
   }
 
-  function isOverloadError(err) {
+  function isKeySwitchError(err) {
     if (!err) return false;
-    if (err.status === 503 || err.status === 429) return true;
-    return /(high demand|overloaded|unavailable|resource_exhausted|try again later)/i.test(err.message || '');
+    if (err.status === 429 || err.status === 403 || err.status === 401) return true;
+    return /(quota|rate limit|resource_exhausted|api key|permission|forbidden)/i.test(err.message || '');
   }
 
-  async function callGeminiWithFallback({ apiKey, primaryModel, parts, onFallback }) {
-    const queue = [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
+  function isModelOverloadError(err) {
+    if (!err) return false;
+    if (err.status === 503 || err.status === 429) return true;
+    return /(high demand|overloaded|unavailable|try again later)/i.test(err.message || '');
+  }
+
+  function getActiveKeys() {
+    const keys = [];
+    const k1 = (settings.apiKey || '').trim();
+    const k2 = (settings.backupApiKey || '').trim();
+    if (k1) keys.push({ key: k1, label: 'K1' });
+    if (k2 && k2 !== k1) keys.push({ key: k2, label: 'K2' });
+    return keys;
+  }
+
+  async function callGeminiWithFallback({ keys, primaryModel, parts, onStatus }) {
+    const models = [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
     let lastError = null;
 
-    for (let i = 0; i < queue.length; i++) {
-      const model = queue[i];
-      if (i > 0 && typeof onFallback === 'function') {
-        onFallback(model);
-      }
-      try {
-        return await callGemini({ apiKey, model, parts });
-      } catch (err) {
-        lastError = err;
-        if (!isOverloadError(err)) {
+    for (let mIdx = 0; mIdx < models.length; mIdx++) {
+      const model = models[mIdx];
+      let modelOverloadedOnAllKeys = false;
+
+      for (let kIdx = 0; kIdx < keys.length; kIdx++) {
+        const { key, label } = keys[kIdx];
+        if (mIdx > 0 || kIdx > 0) {
+          onStatus?.(
+            kIdx > 0
+              ? `Запасной ключ (${model})...`
+              : `Перегрузка, пробую ${model}...`
+          );
+        }
+
+        try {
+          const res = await callGemini({ apiKey: key, model, parts });
+          return { ...res, keyLabel: keys.length > 1 && kIdx > 0 ? label : '' };
+        } catch (err) {
+          lastError = err;
+          if (isKeySwitchError(err) && kIdx + 1 < keys.length) {
+            continue;
+          }
+          if (isModelOverloadError(err)) {
+            modelOverloadedOnAllKeys = true;
+            if (kIdx + 1 < keys.length) continue;
+            break;
+          }
           throw err;
         }
+      }
+
+      if (!modelOverloadedOnAllKeys) {
+        break;
       }
     }
 
@@ -532,7 +572,8 @@
   async function solveImages(images, fromStealth = false) {
     if (isRequestPending || !images.length) return;
 
-    if (!settings.apiKey.trim()) {
+    const keys = getActiveKeys();
+    if (!keys.length) {
       if (fromStealth) {
         el.stealthAnswer.textContent = 'Нет API ключа';
         stealthHasAnswer = true;
@@ -566,19 +607,21 @@
 
     try {
       const result = await callGeminiWithFallback({
-        apiKey: settings.apiKey,
+        keys,
         primaryModel: settings.model,
         parts,
-        onFallback: (fallbackModel) => {
+        onStatus: (msg) => {
           if (!fromStealth) {
-            el.loadingText.textContent = `Перегрузка, пробую ${fallbackModel}...`;
+            el.loadingText.textContent = msg;
           }
         },
       });
 
       const seconds = (result.elapsedMs / 1000).toFixed(1);
       lastAnswerText = result.text;
-      lastAnswerMeta = `${result.model} • ${seconds}с`;
+      lastAnswerMeta = result.keyLabel
+        ? `${result.model} • ${seconds}с • ${result.keyLabel}`
+        : `${result.model} • ${seconds}с`;
       el.btnLastAnswer.classList.remove('invisible');
 
       if (fromStealth || stealthActive) {
@@ -742,6 +785,8 @@
   function syncSettingsForm() {
     el.inputApiKey.value = settings.apiKey;
     el.inputApiKey.type = 'password';
+    el.inputBackupApiKey.value = settings.backupApiKey;
+    el.inputBackupApiKey.type = 'password';
 
     if (PRESET_MODELS.includes(settings.model)) {
       el.selectModel.value = settings.model;
@@ -791,27 +836,45 @@
   }
 
   async function runApiKeyTest() {
-    const apiKey = el.inputApiKey.value.trim();
+    const primaryKey = el.inputApiKey.value.trim();
+    const backupKey = el.inputBackupApiKey.value.trim();
     const model = getSelectedModelFromForm();
+
+    const toCheck = [];
+    if (primaryKey) toCheck.push({ label: 'Ключ 1', key: primaryKey });
+    if (backupKey) toCheck.push({ label: 'Ключ 2', key: backupKey });
 
     el.btnTestKey.disabled = true;
     el.testKeyResult.classList.remove('hidden', 'ok', 'err');
-    el.testKeyResult.textContent = `Проверка ${model}...`;
 
-    try {
-      const res = await callGemini({
-        apiKey,
-        model,
-        parts: [{ text: 'Ответь одним словом: ОК' }],
-      });
-      el.testKeyResult.classList.add('ok');
-      el.testKeyResult.textContent = `OK (${res.elapsedMs} мс) • ${res.model}\n${res.text}`;
-    } catch (err) {
+    if (!toCheck.length) {
       el.testKeyResult.classList.add('err');
-      el.testKeyResult.textContent = `Ошибка: ${err?.message || 'неизвестно'}`;
-    } finally {
+      el.testKeyResult.textContent = 'Введите хотя бы один API ключ.';
       el.btnTestKey.disabled = false;
+      return;
     }
+
+    el.testKeyResult.textContent = `Проверка (${model})...`;
+    const lines = [];
+    let anyOk = false;
+
+    for (const item of toCheck) {
+      try {
+        const res = await callGemini({
+          apiKey: item.key,
+          model,
+          parts: [{ text: 'Ответь одним словом: ОК' }],
+        });
+        anyOk = true;
+        lines.push(`${item.label}: OK (${res.elapsedMs} мс) — ${res.text}`);
+      } catch (err) {
+        lines.push(`${item.label}: Ошибка — ${err?.message || 'неизвестно'}`);
+      }
+    }
+
+    el.testKeyResult.classList.add(anyOk ? 'ok' : 'err');
+    el.testKeyResult.textContent = lines.join('\n');
+    el.btnTestKey.disabled = false;
   }
 
   // ===== События =====
@@ -892,6 +955,10 @@
       el.inputApiKey.type = el.inputApiKey.type === 'password' ? 'text' : 'password';
     });
 
+    el.btnToggleBackupKey.addEventListener('click', () => {
+      el.inputBackupApiKey.type = el.inputBackupApiKey.type === 'password' ? 'text' : 'password';
+    });
+
     el.selectModel.addEventListener('change', () => {
       el.customModelField.classList.toggle('hidden', el.selectModel.value !== '__custom__');
     });
@@ -910,6 +977,7 @@
 
     el.btnSaveSettings.addEventListener('click', () => {
       settings.apiKey = el.inputApiKey.value.trim();
+      settings.backupApiKey = el.inputBackupApiKey.value.trim();
       settings.model = getSelectedModelFromForm();
       settings.fontSize = clampInt(el.rangeFontSize.value, 16, 48, DEFAULT_SETTINGS.fontSize);
       settings.stealthBrightness = clampInt(
