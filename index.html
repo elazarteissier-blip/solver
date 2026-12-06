@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Photo Solver</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main id="app">
+    <!-- Камера на весь экран -->
+    <section id="camera-view" class="view">
+      <video id="camera-video" autoplay playsinline muted></video>
+      <div id="flash-fx" aria-hidden="true"></div>
+
+      <!-- Сообщение при ошибке камеры -->
+      <div id="camera-error" class="camera-error hidden">
+        <p id="camera-error-text">Не удалось запустить камеру.</p>
+        <div class="camera-error-actions">
+          <button type="button" id="btn-retry-camera" class="pill-btn">Повторить</button>
+          <button type="button" id="btn-error-native" class="pill-btn primary">Родная камера</button>
+        </div>
+      </div>
+
+      <!-- Верхняя панель -->
+      <header class="top-bar">
+        <div class="top-group">
+          <button type="button" id="btn-capture-mode" class="pill-btn" title="Режим съемки">1 фото</button>
+          <button type="button" id="btn-answer-mode" class="pill-btn" title="Формат ответа">Только ответ</button>
+        </div>
+        <div class="top-group">
+          <button type="button" id="btn-stealth" class="icon-btn" aria-label="Стелс-режим" title="Стелс-режим">🌙</button>
+          <button type="button" id="btn-settings" class="icon-btn" aria-label="Настройки" title="Настройки">⚙️</button>
+        </div>
+      </header>
+
+      <!-- Панель статуса / предупреждения об отсутствии ключа -->
+      <div id="api-key-banner" class="banner hidden">
+        <span>Укажите Gemini API Key в настройках ⚙️</span>
+      </div>
+
+      <!-- Нижняя панель управления камерой -->
+      <footer class="bottom-bar">
+        <!-- Очередь миниатюр в режиме Серия -->
+        <div id="batch-bar" class="batch-bar hidden">
+          <div id="batch-thumbs" class="batch-thumbs"></div>
+          <button type="button" id="btn-solve-batch" class="solve-batch-btn">Решить (0)</button>
+        </div>
+
+        <!-- Аппаратные кнопки камеры (зум и модули) -->
+        <div class="lens-controls">
+          <button type="button" id="btn-zoom" class="chip-btn hidden" title="Аппаратный зум">1x</button>
+          <button type="button" id="btn-switch-cam" class="chip-btn hidden" title="Переключить заднюю камеру">Модуль 1/2</button>
+        </div>
+
+        <!-- Основные кнопки съемки -->
+        <div class="shutter-row">
+          <button type="button" id="btn-native-camera" class="side-action-btn" title="Родная камера">
+            <span class="side-action-icon">🖼️</span>
+            <span class="side-action-label">Родная</span>
+          </button>
+
+          <button type="button" id="btn-shutter" class="shutter-btn" aria-label="Сделать фото">
+            <span class="shutter-inner"></span>
+          </button>
+
+          <button type="button" id="btn-last-answer" class="side-action-btn invisible" title="Последний ответ">
+            <span class="side-action-icon">📄</span>
+            <span class="side-action-label">Ответ</span>
+          </button>
+        </div>
+      </footer>
+
+      <input type="file" id="native-camera-input" accept="image/*" capture="environment" hidden>
+    </section>
+
+    <!-- Индикатор загрузки (обычный режим) -->
+    <div id="loading-overlay" class="loading-overlay hidden" role="status" aria-live="polite">
+      <div class="spinner"></div>
+      <p id="loading-text">Отправка в Gemini...</p>
+      <button type="button" id="btn-cancel-request" class="pill-btn">Отмена</button>
+    </div>
+
+    <!-- Экран ответа -->
+    <section id="answer-view" class="answer-view hidden" aria-live="polite">
+      <header class="answer-header">
+        <span id="answer-model-badge" class="model-badge">gemini-3.1-pro-preview</span>
+        <div class="answer-header-actions">
+          <button type="button" id="btn-copy-answer" class="pill-btn" title="Копировать">Копировать</button>
+          <button type="button" id="btn-answer-settings" class="icon-btn small" aria-label="Настройки">⚙️</button>
+        </div>
+      </header>
+
+      <div id="answer-content" class="answer-content"></div>
+
+      <footer class="answer-footer">
+        <button type="button" id="btn-new-photo" class="new-photo-btn">📸 Новое фото</button>
+      </footer>
+    </section>
+
+    <!-- Стелс-режим -->
+    <section id="stealth-overlay" class="stealth-overlay hidden" aria-label="Стелс-режим">
+      <div id="stealth-exit-zone" class="stealth-exit-zone" aria-label="Удерживайте 1.5 сек для выхода"></div>
+      <div id="stealth-answer" class="stealth-answer"></div>
+    </section>
+
+    <!-- Настройки -->
+    <dialog id="settings-dialog" class="settings-dialog">
+      <form method="dialog" class="settings-form" id="settings-form">
+        <header class="settings-header">
+          <h2>Настройки</h2>
+          <button type="button" id="btn-close-settings" class="icon-btn small" aria-label="Закрыть">✕</button>
+        </header>
+
+        <div class="settings-body">
+          <label class="field">
+            <span class="field-label">Gemini API Key</span>
+            <div class="input-row">
+              <input
+                type="password"
+                id="input-api-key"
+                placeholder="Вставьте ключ (AQ... или AIza...)"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+              >
+              <button type="button" id="btn-toggle-key" class="pill-btn" aria-label="Показать ключ">👁</button>
+            </div>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Модель Gemini</span>
+            <select id="select-model">
+              <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview</option>
+              <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+              <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+              <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+              <option value="__custom__">Ввести вручную...</option>
+            </select>
+          </label>
+
+          <label class="field hidden" id="custom-model-field">
+            <span class="field-label">Название модели (вручную)</span>
+            <input
+              type="text"
+              id="input-custom-model"
+              placeholder="например, gemini-2.5-pro"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            >
+          </label>
+
+          <div class="field">
+            <div class="range-header">
+              <span class="field-label">Размер шрифта ответа</span>
+              <span id="font-size-value" class="range-value">22px</span>
+            </div>
+            <input type="range" id="range-font-size" min="16" max="48" step="1" value="22">
+          </div>
+
+          <div class="field">
+            <div class="range-header">
+              <span class="field-label">Яркость текста в стелсе</span>
+              <span id="stealth-brightness-value" class="range-value">#555555</span>
+            </div>
+            <input type="range" id="range-stealth-brightness" min="20" max="180" step="1" value="85">
+            <div id="stealth-preview" class="stealth-preview">1 — 42 (предпросмотр стелса)</div>
+          </div>
+
+          <div class="test-section">
+            <button type="button" id="btn-test-key" class="test-key-btn">Проверить ключ</button>
+            <pre id="test-key-result" class="test-key-result hidden"></pre>
+          </div>
+        </div>
+
+        <footer class="settings-footer">
+          <button type="button" id="btn-save-settings" class="save-btn">Сохранить</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <!-- Скрытый canvas для сжатия -->
+    <canvas id="work-canvas" hidden></canvas>
+  </main>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
