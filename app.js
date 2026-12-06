@@ -1,12 +1,16 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'gemini_photo_solver_v1';
+  const STORAGE_KEY = 'gemini_photo_solver_v2';
   const PRESET_MODELS = [
-    'gemini-3.1-pro-preview',
-    'gemini-2.5-pro',
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'gemini-4-argon',
+    'gemini-4-hydrogen',
     'gemini-3.8-flash',
-    'gemini-2.5-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-pro-preview',
   ];
   const REQUEST_TIMEOUT_MS = 60000;
   const MAX_IMAGE_DIM = 1280;
@@ -14,14 +18,13 @@
 
   const DEFAULT_SETTINGS = {
     apiKey: '',
-    model: 'gemini-3.1-pro-preview',
+    model: 'gemini-4-neon',
     captureMode: 'single', // 'single' | 'batch'
     answerMode: 'short',   // 'short' | 'detailed'
     fontSize: 22,
-    stealthBrightness: 85, // 85 -> #555555
+    stealthBrightness: 85, // #555555
   };
 
-  // ===== Состояние =====
   let settings = loadSettings();
   let mediaStream = null;
   let videoTrack = null;
@@ -31,13 +34,12 @@
   let minZoom = 1;
   let isWideZoom = false;
 
-  let batchQueue = []; // [{ dataUrl, base64 }]
+  let batchQueue = [];
   let activeAbortController = null;
   let isRequestPending = false;
   let lastAnswerText = '';
   let lastAnswerMeta = '';
 
-  // Стелс-состояние
   let stealthActive = false;
   let stealthPanicHidden = false;
   let stealthHasAnswer = false;
@@ -47,14 +49,12 @@
   let stealthExitTriggered = false;
   let wakeLock = null;
 
-  // ===== DOM =====
   const el = {
     video: document.getElementById('camera-video'),
     flashFx: document.getElementById('flash-fx'),
     cameraError: document.getElementById('camera-error'),
     cameraErrorText: document.getElementById('camera-error-text'),
     btnRetryCamera: document.getElementById('btn-retry-camera'),
-    btnErrorNative: document.getElementById('btn-error-native'),
 
     btnCaptureMode: document.getElementById('btn-capture-mode'),
     btnAnswerMode: document.getElementById('btn-answer-mode'),
@@ -68,8 +68,6 @@
 
     btnZoom: document.getElementById('btn-zoom'),
     btnSwitchCam: document.getElementById('btn-switch-cam'),
-    btnNativeCamera: document.getElementById('btn-native-camera'),
-    nativeCameraInput: document.getElementById('native-camera-input'),
     btnShutter: document.getElementById('btn-shutter'),
     btnLastAnswer: document.getElementById('btn-last-answer'),
 
@@ -107,17 +105,21 @@
     workCanvas: document.getElementById('work-canvas'),
   };
 
-  // ===== Настройки и LocalStorage =====
   function loadSettings() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('gemini_photo_solver_v1');
       if (!raw) return { ...DEFAULT_SETTINGS };
       const parsed = JSON.parse(raw);
+      const savedModel = typeof parsed.model === 'string' && parsed.model.trim()
+        ? parsed.model.trim()
+        : DEFAULT_SETTINGS.model;
+      const migratedModel = /^gemini-2\.5-/i.test(savedModel)
+        ? DEFAULT_SETTINGS.model
+        : savedModel;
+
       return {
         apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : DEFAULT_SETTINGS.apiKey,
-        model: typeof parsed.model === 'string' && parsed.model.trim()
-          ? parsed.model.trim()
-          : DEFAULT_SETTINGS.model,
+        model: migratedModel,
         captureMode: parsed.captureMode === 'batch' ? 'batch' : 'single',
         answerMode: parsed.answerMode === 'detailed' ? 'detailed' : 'short',
         fontSize: clampInt(parsed.fontSize, 16, 48, DEFAULT_SETTINGS.fontSize),
@@ -132,7 +134,7 @@
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
     } catch {
-      // Игнорируем переполнение/ограничения хранилища
+      // ignore
     }
   }
 
@@ -150,8 +152,7 @@
 
   function applyVisualSettings() {
     document.documentElement.style.setProperty('--answer-font-size', `${settings.fontSize}px`);
-    const stealthHex = brightnessToHex(settings.stealthBrightness);
-    document.documentElement.style.setProperty('--stealth-color', stealthHex);
+    document.documentElement.style.setProperty('--stealth-color', brightnessToHex(settings.stealthBrightness));
 
     el.btnCaptureMode.textContent = settings.captureMode === 'batch' ? 'Серия' : '1 фото';
     el.btnCaptureMode.classList.toggle('active', settings.captureMode === 'batch');
@@ -165,20 +166,16 @@
 
   function vibrate(pattern) {
     try {
-      if (navigator.vibrate) {
-        navigator.vibrate(pattern);
-      }
+      if (navigator.vibrate) navigator.vibrate(pattern);
     } catch {
-      // Игнорируем
+      // ignore
     }
   }
 
   // ===== Камера =====
   function stopCamera() {
     if (mediaStream) {
-      for (const track of mediaStream.getTracks()) {
-        track.stop();
-      }
+      for (const track of mediaStream.getTracks()) track.stop();
       mediaStream = null;
       videoTrack = null;
     }
@@ -229,7 +226,7 @@
 
     try {
       const caps = videoTrack.getCapabilities();
-      if (caps && caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number') {
+      if (caps?.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number') {
         if (caps.zoom.min < 0.95 && caps.zoom.max >= 1) {
           zoomSupported = true;
           minZoom = Math.max(0.5, Number(caps.zoom.min.toFixed(1)));
@@ -240,7 +237,7 @@
         }
       }
     } catch {
-      // Камера не поддерживает getCapabilities
+      // ignore
     }
   }
 
@@ -258,7 +255,6 @@
       isWideZoom = !isWideZoom;
       updateZoomButton();
     } catch {
-      // Если устройство отклонило constraint, пробуем без advanced
       try {
         await videoTrack.applyConstraints({ zoom: target });
         isWideZoom = !isWideZoom;
@@ -274,7 +270,7 @@
     el.cameraError.classList.add('hidden');
 
     if (!navigator.mediaDevices?.getUserMedia) {
-      showCameraError('Браузер не поддерживает доступ к камере (нужен HTTPS). Используйте «Родную камеру».');
+      showCameraError('Нет доступа к камере (нужен HTTPS).');
       return;
     }
 
@@ -302,12 +298,9 @@
       await refreshRearDevices();
       inspectZoomCapabilities();
     } catch (err) {
-      // Фолбэк на базовые constraints, если exact/resolution не подошли
-      if (deviceId) {
-        return startCamera(null);
-      }
+      if (deviceId) return startCamera(null);
       const msg = err?.name === 'NotAllowedError'
-        ? 'Доступ к камере запрещен. Разрешите камеру в настройках Chrome или нажмите «Родная камера».'
+        ? 'Доступ к камере запрещен. Разрешите камеру в настройках Chrome.'
         : `Ошибка камеры: ${err?.message || err?.name || 'неизвестно'}`;
       showCameraError(msg);
     }
@@ -327,55 +320,28 @@
   }
 
   // ===== Сжатие фото на canvas (1280px, JPEG 0.78) =====
-  function compressDrawable(source, srcWidth, srcHeight) {
-    if (!srcWidth || !srcHeight) {
-      throw new Error('Кадр камеры еще не готов.');
-    }
+  function captureVideoFrame() {
+    const srcW = el.video.videoWidth;
+    const srcH = el.video.videoHeight;
+    if (!srcW || !srcH) throw new Error('Кадр камеры еще не готов.');
 
-    let targetW = srcWidth;
-    let targetH = srcHeight;
-    const longest = Math.max(srcWidth, srcHeight);
+    let targetW = srcW;
+    let targetH = srcH;
+    const longest = Math.max(srcW, srcH);
     if (longest > MAX_IMAGE_DIM) {
       const scale = MAX_IMAGE_DIM / longest;
-      targetW = Math.round(srcWidth * scale);
-      targetH = Math.round(srcHeight * scale);
+      targetW = Math.round(srcW * scale);
+      targetH = Math.round(srcH * scale);
     }
 
     const canvas = el.workCanvas;
     canvas.width = targetW;
     canvas.height = targetH;
     const ctx = canvas.getContext('2d', { alpha: false });
-    ctx.drawImage(source, 0, 0, targetW, targetH);
+    ctx.drawImage(el.video, 0, 0, targetW, targetH);
 
     const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
-    const base64 = dataUrl.split(',')[1];
-    return { dataUrl, base64 };
-  }
-
-  function captureVideoFrame() {
-    return compressDrawable(el.video, el.video.videoWidth, el.video.videoHeight);
-  }
-
-  function compressFile(file) {
-    return new Promise((resolve, reject) => {
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const result = compressDrawable(img, img.naturalWidth, img.naturalHeight);
-          resolve(result);
-        } catch (err) {
-          reject(err);
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        reject(new Error('Не удалось прочитать изображение.'));
-      };
-      img.src = url;
-    });
+    return { dataUrl, base64: dataUrl.split(',')[1] };
   }
 
   function triggerShutterFlash() {
@@ -452,16 +418,13 @@
     const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
     if (candidates.length === 0) {
       const blockReason = data?.promptFeedback?.blockReason;
-      if (blockReason) {
-        throw new Error(`Запрос заблокирован фильтром безопасности: ${blockReason}`);
-      }
-      throw new Error('Модель вернула пустой ответ (нет candidates).');
+      if (blockReason) throw new Error(`Заблокировано фильтром: ${blockReason}`);
+      throw new Error('Пустой ответ модели.');
     }
 
     const first = candidates[0];
     const parts = Array.isArray(first?.content?.parts) ? first.content.parts : [];
 
-    // Отсекаем части thinking-моделей с p.thought === true
     const visibleText = parts
       .filter((p) => p && p.thought !== true && typeof p.text === 'string')
       .map((p) => p.text)
@@ -471,23 +434,15 @@
     if (visibleText) return visibleText;
 
     const finishReason = first?.finishReason;
-    throw new Error(
-      finishReason
-        ? `Ответ пуст (finishReason: ${finishReason}).`
-        : 'Модель не вернула текстовый ответ.'
-    );
+    throw new Error(finishReason ? `Ответ пуст (${finishReason}).` : 'Модель не вернула текст.');
   }
 
   async function callGemini({ apiKey, model, parts, timeoutMs = REQUEST_TIMEOUT_MS }) {
     const cleanKey = (apiKey || '').trim();
     const cleanModel = (model || '').trim();
 
-    if (!cleanKey) {
-      throw new Error('Не указан Gemini API Key. Откройте настройки ⚙️ и введите ключ.');
-    }
-    if (!cleanModel) {
-      throw new Error('Не выбрана модель Gemini.');
-    }
+    if (!cleanKey) throw new Error('Не указан Gemini API Key. Откройте ⚙️ Настройки.');
+    if (!cleanModel) throw new Error('Не выбрана модель.');
 
     const url =
       `https://generativelanguage.googleapis.com/v1beta/models/` +
@@ -526,17 +481,15 @@
       return { text, elapsedMs, model: cleanModel };
     } catch (err) {
       if (err?.name === 'AbortError') {
-        throw new Error('Превышен таймаут запроса (60 сек) или запрос отменен.');
+        throw new Error('Таймаут (60 сек) или запрос отменен.');
       }
       if (err instanceof TypeError) {
-        throw new Error(`Сетевая ошибка (${err.message}). Проверьте интернет и VPN.`);
+        throw new Error(`Сетевая ошибка (${err.message}). Проверьте VPN.`);
       }
       throw err;
     } finally {
       clearTimeout(timerId);
-      if (activeAbortController === controller) {
-        activeAbortController = null;
-      }
+      if (activeAbortController === controller) activeAbortController = null;
     }
   }
 
@@ -560,8 +513,8 @@
     if (!fromStealth) {
       el.loadingText.textContent =
         images.length > 1
-          ? `Отправка (${images.length} фото) в ${settings.model}...`
-          : `Отправка в ${settings.model}...`;
+          ? `${settings.model} (${images.length} фото)...`
+          : `${settings.model}...`;
       el.loadingOverlay.classList.remove('hidden');
     }
 
@@ -636,7 +589,7 @@
         });
       }
     } catch {
-      // Wake Lock недоступен
+      // ignore
     }
   }
 
@@ -685,7 +638,6 @@
   }
 
   function initStealthEvents() {
-    // Долгое удержание (1.5 сек) в правом верхнем углу — выход из стелса
     const startExitHold = (e) => {
       e.stopPropagation();
       stealthExitTriggered = false;
@@ -706,7 +658,6 @@
     el.stealthExitZone.addEventListener('pointercancel', cancelExitHold);
     el.stealthExitZone.addEventListener('pointerleave', cancelExitHold);
 
-    // Тап в любую точку — фото; двойной тап по ответу — Panic mode (скрыть/вернуть)
     let pointerStartX = 0;
     let pointerStartY = 0;
 
@@ -719,7 +670,6 @@
     el.stealthOverlay.addEventListener('pointerup', (e) => {
       if (!stealthActive || e.target === el.stealthExitZone || stealthExitTriggered) return;
 
-      // Игнорируем скролл/свайп
       const dx = Math.abs(e.clientX - pointerStartX);
       const dy = Math.abs(e.clientY - pointerStartY);
       if (dx > 18 || dy > 18) return;
@@ -814,23 +764,20 @@
         parts: [{ text: 'Ответь одним словом: ОК' }],
       });
       el.testKeyResult.classList.add('ok');
-      el.testKeyResult.textContent =
-        `✅ 200 OK (${res.elapsedMs} мс)\nМодель: ${res.model}\nОтвет: ${res.text}`;
+      el.testKeyResult.textContent = `OK (${res.elapsedMs} мс) • ${res.model}\n${res.text}`;
     } catch (err) {
       el.testKeyResult.classList.add('err');
-      el.testKeyResult.textContent = `❌ ${err?.message || 'Ошибка проверки'}`;
+      el.testKeyResult.textContent = `Ошибка: ${err?.message || 'неизвестно'}`;
     } finally {
       el.btnTestKey.disabled = false;
     }
   }
 
-  // ===== Обработчики событий =====
+  // ===== События =====
   function bindEvents() {
     el.btnCaptureMode.addEventListener('click', () => {
       settings.captureMode = settings.captureMode === 'single' ? 'batch' : 'single';
-      if (settings.captureMode === 'single') {
-        batchQueue = [];
-      }
+      if (settings.captureMode === 'single') batchQueue = [];
       saveSettings();
       applyVisualSettings();
     });
@@ -845,23 +792,7 @@
     el.btnSettings.addEventListener('click', openSettings);
     el.btnAnswerSettings.addEventListener('click', openSettings);
     el.apiKeyBanner.addEventListener('click', openSettings);
-
     el.btnRetryCamera.addEventListener('click', () => startCamera());
-    el.btnErrorNative.addEventListener('click', () => el.nativeCameraInput.click());
-    el.btnNativeCamera.addEventListener('click', () => el.nativeCameraInput.click());
-
-    el.nativeCameraInput.addEventListener('change', async (e) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file) return;
-      try {
-        const compressed = await compressFile(file);
-        await handleCapturedImage(compressed, false);
-      } catch (err) {
-        showAnswerScreen(`Ошибка обработки фото:\n${err?.message || err}`, settings.model, true);
-      }
-    });
-
     el.btnSwitchCam.addEventListener('click', switchRearCamera);
     el.btnZoom.addEventListener('click', toggleHardwareZoom);
 
@@ -891,9 +822,7 @@
     });
 
     el.btnCancelRequest.addEventListener('click', () => {
-      if (activeAbortController) {
-        activeAbortController.abort();
-      }
+      if (activeAbortController) activeAbortController.abort();
     });
 
     el.btnNewPhoto.addEventListener('click', hideAnswerScreen);
@@ -904,16 +833,15 @@
       try {
         await navigator.clipboard.writeText(text);
         const orig = el.btnCopyAnswer.textContent;
-        el.btnCopyAnswer.textContent = 'Скопировано';
+        el.btnCopyAnswer.textContent = 'Готово';
         setTimeout(() => {
           el.btnCopyAnswer.textContent = orig;
-        }, 1200);
+        }, 1000);
       } catch {
-        // Буфер обмена недоступен
+        // ignore
       }
     });
 
-    // Настройки
     el.btnCloseSettings.addEventListener('click', closeSettings);
     el.settingsDialog.addEventListener('click', (e) => {
       if (e.target === el.settingsDialog) closeSettings();
@@ -954,23 +882,19 @@
       closeSettings();
     });
 
-    // Перезапуск камеры при возврате на вкладку (если ОС остановила трек)
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         if (!videoTrack || videoTrack.readyState === 'ended') {
           const activeDevice = rearDevices[currentDeviceIndex]?.deviceId || null;
           startCamera(activeDevice);
         }
-        if (stealthActive) {
-          requestWakeLock();
-        }
+        if (stealthActive) requestWakeLock();
       }
     });
 
     initStealthEvents();
   }
 
-  // ===== Инициализация =====
   applyVisualSettings();
   bindEvents();
   startCamera();
