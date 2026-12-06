@@ -3,14 +3,20 @@
 
   const STORAGE_KEY = 'gemini_photo_solver_v2';
   const PRESET_MODELS = [
-    'gemini-4-neon',
-    'gemini-4-carbon',
-    'gemini-4-argon',
-    'gemini-4-hydrogen',
     'gemini-3.8-flash',
     'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'gemini-4-argon',
+    'gemini-4-carbon',
     'gemini-3.1-pro-preview',
+  ];
+  const FALLBACK_MODELS = [
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen',
   ];
   const REQUEST_TIMEOUT_MS = 60000;
   const MAX_IMAGE_DIM = 1280;
@@ -18,7 +24,7 @@
 
   const DEFAULT_SETTINGS = {
     apiKey: '',
-    model: 'gemini-4-neon',
+    model: 'gemini-3.8-flash',
     captureMode: 'single', // 'single' | 'batch'
     answerMode: 'short',   // 'short' | 'detailed'
     fontSize: 22,
@@ -474,7 +480,9 @@
 
       if (!response.ok) {
         const apiErrMsg = json?.error?.message || rawText || response.statusText || 'Ошибка запроса';
-        throw new Error(`HTTP ${response.status}: ${apiErrMsg}`);
+        const err = new Error(`HTTP ${response.status}: ${apiErrMsg}`);
+        err.status = response.status;
+        throw err;
       }
 
       const text = extractGeminiText(json);
@@ -491,6 +499,34 @@
       clearTimeout(timerId);
       if (activeAbortController === controller) activeAbortController = null;
     }
+  }
+
+  function isOverloadError(err) {
+    if (!err) return false;
+    if (err.status === 503 || err.status === 429) return true;
+    return /(high demand|overloaded|unavailable|resource_exhausted|try again later)/i.test(err.message || '');
+  }
+
+  async function callGeminiWithFallback({ apiKey, primaryModel, parts, onFallback }) {
+    const queue = [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
+    let lastError = null;
+
+    for (let i = 0; i < queue.length; i++) {
+      const model = queue[i];
+      if (i > 0 && typeof onFallback === 'function') {
+        onFallback(model);
+      }
+      try {
+        return await callGemini({ apiKey, model, parts });
+      } catch (err) {
+        lastError = err;
+        if (!isOverloadError(err)) {
+          throw err;
+        }
+      }
+    }
+
+    throw lastError;
   }
 
   async function solveImages(images, fromStealth = false) {
@@ -529,10 +565,15 @@
     }
 
     try {
-      const result = await callGemini({
+      const result = await callGeminiWithFallback({
         apiKey: settings.apiKey,
-        model: settings.model,
+        primaryModel: settings.model,
         parts,
+        onFallback: (fallbackModel) => {
+          if (!fromStealth) {
+            el.loadingText.textContent = `Перегрузка, пробую ${fallbackModel}...`;
+          }
+        },
       });
 
       const seconds = (result.elapsedMs / 1000).toFixed(1);
