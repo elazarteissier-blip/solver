@@ -46,6 +46,8 @@
   let isRequestPending = false;
   let lastAnswerText = '';
   let lastAnswerMeta = '';
+  let chatHistory = []; // [{ role: 'user'|'model', parts: [...] }]
+  let chatMessages = []; // [{ role: 'user'|'model'|'error', text: string }]
 
   let stealthActive = false;
   let stealthPanicHidden = false;
@@ -67,6 +69,8 @@
     btnAnswerMode: document.getElementById('btn-answer-mode'),
     btnStealth: document.getElementById('btn-stealth'),
     btnSettings: document.getElementById('btn-settings'),
+    inputCustomPrompt: document.getElementById('input-custom-prompt'),
+    btnClearPrompt: document.getElementById('btn-clear-prompt'),
     apiKeyBanner: document.getElementById('api-key-banner'),
 
     batchBar: document.getElementById('batch-bar'),
@@ -87,6 +91,9 @@
     btnCopyAnswer: document.getElementById('btn-copy-answer'),
     btnAnswerSettings: document.getElementById('btn-answer-settings'),
     answerContent: document.getElementById('answer-content'),
+    followupForm: document.getElementById('followup-form'),
+    inputFollowup: document.getElementById('input-followup'),
+    btnSendFollowup: document.getElementById('btn-send-followup'),
     btnNewPhoto: document.getElementById('btn-new-photo'),
 
     stealthOverlay: document.getElementById('stealth-overlay'),
@@ -412,16 +419,18 @@
 
   // ===== Gemini API =====
   function buildPrompt() {
-    if (settings.answerMode === 'detailed') {
-      return (
-        'Реши все задания на изображении. Отвечай на русском языке, кратко по шагам, ' +
-        'в конце каждого задания четко укажи итоговый ответ. Без лишних вступлений.'
-      );
-    }
-    return (
-      'Реши все задания на изображении. Дай ТОЛЬКО краткие итоговые ответы на русском языке ' +
-      'в формате «номер — ответ» (если номера нет, просто ответ). Без пояснений, без шагов и без воды.'
-    );
+    const base = settings.answerMode === 'detailed'
+      ? (
+          'Реши все задания на изображении. Отвечай на русском языке, кратко по шагам, ' +
+          'в конце каждого задания четко укажи итоговый ответ. Без лишних вступлений.'
+        )
+      : (
+          'Реши все задания на изображении. Дай ТОЛЬКО краткие итоговые ответы на русском языке ' +
+          'в формате «номер — ответ» (если номера нет, просто ответ). Без пояснений, без шагов и без воды.'
+        );
+
+    const extra = (el.inputCustomPrompt?.value || '').trim();
+    return extra ? `${base}\n\nДополнительное указание пользователя: ${extra}` : base;
   }
 
   function extractGeminiText(data) {
@@ -447,7 +456,7 @@
     throw new Error(finishReason ? `Ответ пуст (${finishReason}).` : 'Модель не вернула текст.');
   }
 
-  async function callGemini({ apiKey, model, parts, timeoutMs = REQUEST_TIMEOUT_MS }) {
+  async function callGemini({ apiKey, model, parts, contents, timeoutMs = REQUEST_TIMEOUT_MS }) {
     const cleanKey = (apiKey || '').trim();
     const cleanModel = (model || '').trim();
 
@@ -457,6 +466,10 @@
     const url =
       `https://generativelanguage.googleapis.com/v1beta/models/` +
       `${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+
+    const payloadContents = Array.isArray(contents) && contents.length
+      ? contents
+      : [{ role: 'user', parts }];
 
     const controller = new AbortController();
     activeAbortController = controller;
@@ -468,7 +481,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [{ role: 'user', parts }],
+          contents: payloadContents,
         }),
         signal: controller.signal,
       });
@@ -526,7 +539,7 @@
     return keys;
   }
 
-  async function callGeminiWithFallback({ keys, primaryModel, parts, onStatus }) {
+  async function callGeminiWithFallback({ keys, primaryModel, parts, contents, onStatus }) {
     const models = [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
     let lastError = null;
 
@@ -545,7 +558,7 @@
         }
 
         try {
-          const res = await callGemini({ apiKey: key, model, parts });
+          const res = await callGemini({ apiKey: key, model, parts, contents });
           return { ...res, keyLabel: keys.length > 1 && kIdx > 0 ? label : '' };
         } catch (err) {
           lastError = err;
@@ -605,11 +618,13 @@
       });
     }
 
+    const initialContents = [{ role: 'user', parts }];
+
     try {
       const result = await callGeminiWithFallback({
         keys,
         primaryModel: settings.model,
-        parts,
+        contents: initialContents,
         onStatus: (msg) => {
           if (!fromStealth) {
             el.loadingText.textContent = msg;
@@ -624,6 +639,15 @@
         : `${result.model} • ${seconds}с`;
       el.btnLastAnswer.classList.remove('invisible');
 
+      chatHistory = [
+        ...initialContents,
+        { role: 'model', parts: [{ text: result.text }] },
+      ];
+      const customNote = (el.inputCustomPrompt?.value || '').trim();
+      chatMessages = customNote
+        ? [{ role: 'user', text: customNote }, { role: 'model', text: result.text }]
+        : [{ role: 'model', text: result.text }];
+
       if (fromStealth || stealthActive) {
         stealthHasAnswer = true;
         stealthPanicHidden = false;
@@ -632,7 +656,7 @@
         el.stealthAnswer.scrollTop = 0;
         vibrate([50, 50, 50]);
       } else {
-        showAnswerScreen(result.text, lastAnswerMeta, false);
+        renderChatScreen(lastAnswerMeta);
       }
     } catch (err) {
       const errText = err?.message || 'Неизвестная ошибка';
@@ -643,7 +667,9 @@
         el.stealthAnswer.classList.remove('panic-hidden');
         vibrate([120, 60, 120]);
       } else {
-        showAnswerScreen(`Ошибка:\n${errText}`, settings.model, true);
+        chatHistory = [];
+        chatMessages = [{ role: 'error', text: `Ошибка:\n${errText}` }];
+        renderChatScreen(settings.model);
       }
     } finally {
       isRequestPending = false;
@@ -651,12 +677,80 @@
     }
   }
 
-  function showAnswerScreen(text, badgeText, isError) {
+  async function sendFollowup(text) {
+    const clean = (text || '').trim();
+    if (!clean || isRequestPending) return;
+
+    const keys = getActiveKeys();
+    if (!keys.length) {
+      openSettings();
+      return;
+    }
+
+    isRequestPending = true;
+    el.inputFollowup.value = '';
+    el.btnSendFollowup.disabled = true;
+
+    chatMessages.push({ role: 'user', text: clean });
+    renderChatScreen(el.answerModelBadge.textContent);
+
+    const nextContents = [
+      ...chatHistory,
+      { role: 'user', parts: [{ text: clean }] },
+    ];
+
+    const origBadge = el.answerModelBadge.textContent;
+    el.answerModelBadge.textContent = `${settings.model}...`;
+
+    try {
+      const result = await callGeminiWithFallback({
+        keys,
+        primaryModel: settings.model,
+        contents: nextContents,
+        onStatus: (msg) => {
+          el.answerModelBadge.textContent = msg;
+        },
+      });
+
+      const seconds = (result.elapsedMs / 1000).toFixed(1);
+      lastAnswerText = result.text;
+      lastAnswerMeta = result.keyLabel
+        ? `${result.model} • ${seconds}с • ${result.keyLabel}`
+        : `${result.model} • ${seconds}с`;
+
+      chatHistory = [
+        ...nextContents,
+        { role: 'model', parts: [{ text: result.text }] },
+      ];
+      chatMessages.push({ role: 'model', text: result.text });
+      renderChatScreen(lastAnswerMeta);
+    } catch (err) {
+      chatMessages.push({ role: 'error', text: `Ошибка: ${err?.message || 'неизвестно'}` });
+      renderChatScreen(origBadge);
+    } finally {
+      isRequestPending = false;
+      el.btnSendFollowup.disabled = false;
+    }
+  }
+
+  function renderChatScreen(badgeText) {
     el.answerModelBadge.textContent = badgeText;
-    el.answerContent.textContent = text;
-    el.answerContent.classList.toggle('error-text', Boolean(isError));
-    el.answerContent.scrollTop = 0;
+    el.answerContent.innerHTML = '';
+
+    for (const msg of chatMessages) {
+      const div = document.createElement('div');
+      div.className = `chat-msg ${msg.role}`;
+      div.textContent = msg.text;
+      el.answerContent.appendChild(div);
+    }
+
     el.answerView.classList.remove('hidden');
+    el.answerContent.scrollTop = el.answerContent.scrollHeight;
+  }
+
+  function showAnswerScreen(text, badgeText, isError) {
+    chatMessages = [{ role: isError ? 'error' : 'model', text }];
+    renderChatScreen(badgeText);
   }
 
   function hideAnswerScreen() {
@@ -919,8 +1013,25 @@
       await solveImages(toSend, false);
     });
 
+    el.inputCustomPrompt.addEventListener('input', () => {
+      el.btnClearPrompt.classList.toggle('hidden', !el.inputCustomPrompt.value);
+    });
+
+    el.btnClearPrompt.addEventListener('click', () => {
+      el.inputCustomPrompt.value = '';
+      el.btnClearPrompt.classList.add('hidden');
+      el.inputCustomPrompt.focus();
+    });
+
+    el.followupForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      sendFollowup(el.inputFollowup.value);
+    });
+
     el.btnLastAnswer.addEventListener('click', () => {
-      if (lastAnswerText) {
+      if (chatMessages.length) {
+        renderChatScreen(lastAnswerMeta || settings.model);
+      } else if (lastAnswerText) {
         showAnswerScreen(lastAnswerText, lastAnswerMeta || settings.model, false);
       }
     });
@@ -932,7 +1043,7 @@
     el.btnNewPhoto.addEventListener('click', hideAnswerScreen);
 
     el.btnCopyAnswer.addEventListener('click', async () => {
-      const text = el.answerContent.textContent || '';
+      const text = lastAnswerText || el.answerContent.textContent || '';
       if (!text) return;
       try {
         await navigator.clipboard.writeText(text);

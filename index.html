@@ -26,13 +26,25 @@
 
       <!-- Верхняя панель -->
       <header class="top-bar">
-        <div class="top-group">
-          <button type="button" id="btn-capture-mode" class="pill-btn" title="Режим съемки">1 фото</button>
-          <button type="button" id="btn-answer-mode" class="pill-btn" title="Формат ответа">Только ответ</button>
+        <div class="top-row">
+          <div class="top-group">
+            <button type="button" id="btn-capture-mode" class="pill-btn" title="Режим съемки">1 фото</button>
+            <button type="button" id="btn-answer-mode" class="pill-btn" title="Формат ответа">Только ответ</button>
+          </div>
+          <div class="top-group">
+            <button type="button" id="btn-stealth" class="icon-btn" aria-label="Стелс-режим" title="Стелс-режим">🌙</button>
+            <button type="button" id="btn-settings" class="icon-btn" aria-label="Настройки" title="Настройки">⚙️</button>
+          </div>
         </div>
-        <div class="top-group">
-          <button type="button" id="btn-stealth" class="icon-btn" aria-label="Стелс-режим" title="Стелс-режим">🌙</button>
-          <button type="button" id="btn-settings" class="icon-btn" aria-label="Настройки" title="Настройки">⚙️</button>
+        <div class="prompt-bar">
+          <input
+            type="text"
+            id="input-custom-prompt"
+            class="prompt-input"
+            placeholder="Дописать промпт (например: реши №3)..."
+            autocomplete="off"
+          >
+          <button type="button" id="btn-clear-prompt" class="prompt-clear hidden" aria-label="Очистить промпт">✕</button>
         </div>
       </header>
 
@@ -88,6 +100,16 @@
       <div id="answer-content" class="answer-content"></div>
 
       <footer class="answer-footer">
+        <form id="followup-form" class="followup-row">
+          <input
+            type="text"
+            id="input-followup"
+            class="followup-input"
+            placeholder="Дописать в чат..."
+            autocomplete="off"
+          >
+          <button type="submit" id="btn-send-followup" class="followup-send" aria-label="Отправить">↑</button>
+        </form>
         <button type="button" id="btn-new-photo" class="new-photo-btn">Новое фото</button>
       </footer>
     </section>
